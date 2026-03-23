@@ -1,20 +1,33 @@
 """
 OpenClawACPConnector
-=====================
-Core connector: sends a message to an OpenClaw session via its REST API
-and returns the response as an ACP message.
+====================
+Low-level transport layer: sends an ACP message to an OpenClaw session
+and returns the response as a RunResult.
 
-This is the low-level transport layer. Use OpenClawACPServer or
-OpenClawACPClient for higher-level interfaces.
+Transport: openclaw agent CLI (subprocess) — the gateway is WebSocket-native
+and does not expose a REST session API. The CLI handles auth and routing.
+
+Usage:
+    from acp_openclaw import OpenClawACPConnector
+    from acp_openclaw.models import ConnectorConfig, ACPMessage
+
+    config = ConnectorConfig(
+        gateway_url="http://localhost:18789",
+        gateway_token="your-token",
+        session_target="+15551234567",   # E.164 or session label
+    )
+    connector = OpenClawACPConnector(config)
+    result = connector.run_sync(ACPMessage.text_message("user", "What is the pipeline status?"))
+    print(result.text)
 """
 from __future__ import annotations
 
+import json as _json
+import logging
+import subprocess
 import time
 import uuid
-import logging
 from typing import Optional
-
-import httpx
 
 from .models import ConnectorConfig, ACPMessage, RunResult
 from .translator import ACPMessageTranslator
@@ -25,24 +38,26 @@ logger = logging.getLogger(__name__)
 
 class OpenClawACPConnector:
     """
-    Low-level connector between ACP message format and OpenClaw session API.
+    Core ACP ↔ OpenClaw connector.
 
-    Handles:
-    - ACP → OpenClaw text translation
-    - Sending to OpenClaw session via REST
-    - Polling for response (OpenClaw sessions are async)
-    - OpenClaw response → ACP message translation
-    - Optional trust envelope verification (via acp-agent-trust)
+    Translates an incoming ACP message to plain text, routes it to an OpenClaw
+    session via the `openclaw agent` CLI, and wraps the response back as an
+    ACP message.
     """
 
-    def __init__(self, config: ConnectorConfig, trust: Optional[TrustConfig] = None):
+    def __init__(
+        self,
+        config: ConnectorConfig,
+        trust: Optional[TrustConfig] = None,
+    ):
+        if not config.session_target:
+            raise ValueError(
+                "ConnectorConfig.session_target is required. "
+                "Set it to an E.164 phone number (e.g. '+15551234567') or a session label."
+            )
         self.config = config
         self.trust = trust
         self.translator = ACPMessageTranslator(agent_name=config.agent_name)
-        self._headers = {
-            "Authorization": f"Bearer {config.gateway_token}",
-            "Content-Type": "application/json",
-        }
 
     def run_sync(
         self,
@@ -51,57 +66,72 @@ class OpenClawACPConnector:
         trust_payload: Optional[dict] = None,
     ) -> RunResult:
         """
-        Synchronous run: send an ACP message to the OpenClaw session, wait for response.
+        Send an ACP message to the OpenClaw session and return the response.
 
         Args:
-            message: ACP-format input message
-            run_id: optional run ID (generated if not provided)
-            trust_payload: optional TrustEnvelope dict to verify before delivery
+            message: ACP message to send.
+            run_id: Optional run identifier for tracking.
+            trust_payload: Optional TrustEnvelope dict for verification.
 
         Returns:
-            RunResult with ACP-format output
+            RunResult with status, output, and timing.
         """
         run_id = run_id or str(uuid.uuid4())
         start_ms = int(time.time() * 1000)
 
         # --- Trust verification (optional) ---
-        sender_did = None
-        trust_verified = False
-
-        if trust_payload and self.trust:
-            trust_verified, sender_did = try_verify_envelope(trust_payload, self.trust)
-            if self.trust.require_verification and not trust_verified:
+        if self.trust and self.trust.require_verification:
+            if not trust_payload:
                 return RunResult(
                     run_id=run_id,
                     agent=self.config.agent_name,
                     status="failed",
                     output=None,
                     raw_response=None,
-                    error="Trust verification failed — message rejected",
+                    error="Trust verification failed: no trust_payload provided",
+                    duration_ms=int(time.time() * 1000) - start_ms,
                 )
-            if self.trust.log_verification:
-                status = "VERIFIED" if trust_verified else "UNVERIFIED"
-                logger.info(f"[acp-trust] {status} — sender: {sender_did or 'unknown'}")
+            verified, _ = try_verify_envelope(trust_payload, self.trust)
+            if not verified:
+                return RunResult(
+                    run_id=run_id,
+                    agent=self.config.agent_name,
+                    status="failed",
+                    output=None,
+                    raw_response=None,
+                    error="Trust verification failed: invalid or missing signature",
+                    duration_ms=int(time.time() * 1000) - start_ms,
+                )
 
-        # --- Translate ACP message → OpenClaw input text ---
+        # --- Translate ACP message → OpenClaw text ---
+        trust_context = None
+        if trust_payload and trust_payload.get("sender_did"):
+            trust_context = self.translator.format_trust_context(
+                sender_did=trust_payload["sender_did"],
+                verified=bool(trust_payload.get("signature_hex")),
+            )
+
         input_text = self.translator.acp_to_openclaw(message)
+        if trust_context:
+            input_text = trust_context + input_text
+        if not input_text.strip():
+            return RunResult(
+                run_id=run_id,
+                agent=self.config.agent_name,
+                status="failed",
+                output=None,
+                raw_response=None,
+                error="Empty message — nothing to send",
+                duration_ms=0,
+            )
 
-        if sender_did:
-            trust_prefix = self.translator.format_trust_context(sender_did, trust_verified)
-            input_text = trust_prefix + input_text
-
-        # --- Send to OpenClaw session via CLI (openclaw agent) ---
-        # OpenClaw is WebSocket-native; the REST session API does not exist.
+        # --- Send to OpenClaw session via CLI ---
+        # OpenClaw is WebSocket-native; there is no REST session API.
         # The official path is: openclaw agent --to <target> --message <text> --json
-        # Extract the E.164 target from the session key (agent:main:telegram:direct:<number>)
-        # or fall back to the configured gateway token route.
-        import subprocess as _subprocess
-        import json as _json
-
-        to_target = self.config.session_target  # e.g. "8711239054"
+        to_target = self.config.session_target  # E.164 number or session label
 
         try:
-            result = _subprocess.run(
+            result = subprocess.run(
                 [
                     "openclaw", "agent",
                     "--message", input_text,
@@ -114,15 +144,13 @@ class OpenClawACPConnector:
                 timeout=self.config.timeout_seconds + 10,
             )
 
-            # Parse JSON output
             raw_output = result.stdout.strip()
             try:
                 data = _json.loads(raw_output)
             except Exception:
-                # Fallback: extract any text from stdout
                 data = {"response": raw_output or result.stderr.strip()}
 
-        except _subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired:
             return RunResult(
                 run_id=run_id,
                 agent=self.config.agent_name,
@@ -156,13 +184,8 @@ class OpenClawACPConnector:
                 or str(data)
             )
 
-        # --- Translate response → ACP message ---
-        output_message = self.translator.openclaw_to_acp(
-            response_text,
-            metadata={"run_id": run_id, "session_key": self.config.session_key},
-        )
-
-        duration_ms = int(time.time() * 1000) - start_ms
+        # --- Translate back to ACP message ---
+        output_message = self.translator.openclaw_to_acp(response_text)
 
         return RunResult(
             run_id=run_id,
@@ -170,14 +193,13 @@ class OpenClawACPConnector:
             status="completed",
             output=output_message,
             raw_response=response_text,
-            duration_ms=duration_ms,
+            duration_ms=int(time.time() * 1000) - start_ms,
         )
 
     def health(self) -> bool:
         """Check if the OpenClaw gateway is reachable via CLI."""
-        import subprocess as _subprocess
         try:
-            result = _subprocess.run(
+            result = subprocess.run(
                 ["openclaw", "gateway", "status"],
                 capture_output=True, text=True, timeout=5
             )

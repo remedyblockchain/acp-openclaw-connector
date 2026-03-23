@@ -99,23 +99,31 @@ class TestOpenClawACPConnector:
             gateway_url="http://localhost:18789",
             gateway_token="test-token",
             session_key="agent:main:main",
+            session_target="+15551234567",   # required — use placeholder in tests
             agent_name="bluey",
         )
         return OpenClawACPConnector(config)
 
+    def test_missing_session_target_raises(self):
+        """session_target is required — empty string should raise ValueError."""
+        config = ConnectorConfig(
+            gateway_url="http://localhost:18789",
+            gateway_token="test-token",
+            session_key="agent:main:main",
+            session_target="",   # intentionally empty
+        )
+        with pytest.raises(ValueError, match="session_target is required"):
+            OpenClawACPConnector(config)
+
     def test_run_sync_success(self):
         connector = self._make_connector()
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.json.return_value = {"response": "Pipeline is healthy."}
 
-        with patch("httpx.Client") as mock_client_cls:
-            mock_client = MagicMock()
-            mock_client.__enter__ = MagicMock(return_value=mock_client)
-            mock_client.__exit__ = MagicMock(return_value=False)
-            mock_client.post.return_value = mock_response
-            mock_client_cls.return_value = mock_client
+        mock_result = MagicMock()
+        mock_result.returncode = 0
+        mock_result.stdout = '{"payloads": [{"text": "Pipeline is healthy."}]}'
+        mock_result.stderr = ""
 
+        with patch("subprocess.run", return_value=mock_result):
             msg = ACPMessage.text_message("user", "Status?")
             result = connector.run_sync(msg)
 
@@ -127,13 +135,7 @@ class TestOpenClawACPConnector:
     def test_run_sync_http_error(self):
         connector = self._make_connector()
 
-        with patch("httpx.Client") as mock_client_cls:
-            mock_client = MagicMock()
-            mock_client.__enter__ = MagicMock(return_value=mock_client)
-            mock_client.__exit__ = MagicMock(return_value=False)
-            mock_client.post.side_effect = Exception("Connection refused")
-            mock_client_cls.return_value = mock_client
-
+        with patch("subprocess.run", side_effect=Exception("Connection refused")):
             msg = ACPMessage.text_message("user", "Status?")
             result = connector.run_sync(msg)
 
@@ -146,6 +148,7 @@ class TestOpenClawACPConnector:
             gateway_url="http://localhost:18789",
             gateway_token="test-token",
             session_key="agent:main:main",
+            session_target="+15551234567",
             agent_name="bluey",
             verify_trust=True,
         )

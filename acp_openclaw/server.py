@@ -44,9 +44,9 @@ class OpenClawACPServer:
         gateway_url: str,
         gateway_token: str,
         session_key: str = "agent:main:main",
-        session_target: str = "8711239054",
-        agent_name: str = "bluey",
-        agent_description: str = "Bluey — AI CEO Agent for Protime Consulting / Mazalgo",
+        session_target: str = "",
+        agent_name: str = "agent",
+        agent_description: str = "OpenClaw agent session exposed via ACP",
         host: str = "0.0.0.0",
         port: int = 8765,
         trust: Optional[TrustConfig] = None,
@@ -89,7 +89,6 @@ class OpenClawACPServer:
                     "description": description,
                     "metadata": {
                         "framework": "openclaw",
-                        "provider": "protime-labs",
                         "session_key": self.config.session_key,
                     }
                 }]

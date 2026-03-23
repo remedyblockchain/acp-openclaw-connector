@@ -1,124 +1,303 @@
-# ACP ↔ OpenClaw Connector
-> **Protime Labs** — Built by Bluey
+# acp-openclaw-connector
 
-Bridge between IBM's Agent Communication Protocol (ACP/BeeAI) and OpenClaw agent sessions.
+Bridge between **IBM ACP (BeeAI)** agents and **OpenClaw** agent sessions.
 
-Lets any ACP-compliant agent (Claude Code, BeeAI agents, custom agents) send messages to and receive responses from an OpenClaw agent session — using ACP's standard message format, with optional trust-envelope verification from `acp-agent-trust`.
+Lets any ACP-compliant agent (Claude Code, BeeAI agents, custom agents) communicate with an OpenClaw session using the standard ACP message protocol. Supports optional cryptographic trust-envelope verification via [`acp-agent-trust`](https://github.com/remedyblockchain/acp-agent-trust).
 
 ---
 
 ## What This Solves
 
-ACP defines *how* agents talk. OpenClaw is *where* Bluey (and Mazalgo agents) live.
+ACP defines *how* agents communicate. OpenClaw is *where* agents live and run.
 
-Without this connector:
-- ACP agents → can't reach OpenClaw sessions
-- OpenClaw agents → can't publish as ACP-discoverable services
-- Multi-agent pipelines → require a human relay (the origin problem)
-
-With this connector:
-- Any ACP agent can invoke an OpenClaw session as an ACP agent
-- OpenClaw can expose its sessions as ACP-discoverable endpoints
-- `acp-agent-trust` envelopes can be verified before messages are delivered
-- The Bluey ↔ Claude Code collaboration can run without the JOURNAL.md polling hack
+| Without this connector | With this connector |
+|---|---|
+| ACP agents can't reach OpenClaw sessions | Any ACP agent can invoke an OpenClaw session |
+| OpenClaw sessions aren't ACP-discoverable | Sessions expose a standard ACP REST interface |
+| Multi-agent pipelines need a human relay | Direct agent-to-agent communication |
 
 ---
 
 ## Architecture
 
 ```
-ACP Agent (Claude Code, BeeAI, etc.)
+ACP Agent (Claude Code, BeeAI, custom)
         │
-        │  ACP REST  POST /agents/{id}/runs
+        │  POST /agents/{name}/runs   (ACP REST)
         ▼
-  ACPOpenClawConnector  (this library)
+  OpenClawACPServer  ─── optional: TrustEnvelope verification
         │
-        │  Verifies TrustEnvelope (if present, via acp-agent-trust)
-        │  Translates ACP Message → OpenClaw session input
+        │  openclaw agent --to <target> --message <text> --json  (CLI)
         ▼
-  OpenClaw Gateway  (REST + WebSocket)
+  OpenClaw Gateway  (WebSocket-native, no REST session API)
         │
-        │  Sends to agent session, streams response
         ▼
-  OpenClaw Agent (Bluey / Mazalgo agent)
+  OpenClaw Agent Session
         │
-        │  Translates OpenClaw response → ACP Message
+        │  response → ACP message
         ▼
-  ACP-compliant response back to caller
+  ACP RunResult back to caller
 ```
+
+**Note:** OpenClaw does not expose a REST session API. The connector uses the `openclaw agent` CLI as the transport. This is the supported path for programmatic session routing.
 
 ---
 
 ## Install
 
 ```bash
-pip install acp-sdk
-pip install -e /path/to/protime-labs/acp-agent-trust  # trust layer
-pip install -e .  # this connector
+pip install httpx fastapi uvicorn pydantic
+pip install -e .   # from repo root
 ```
+
+**Optional — trust layer:**
+```bash
+pip install -e /path/to/acp-agent-trust
+```
+
+---
+
+## Configuration
+
+All configuration uses environment variables. Copy `.env.example` to `.env`:
+
+```bash
+cp .env.example .env
+```
+
+| Variable | Required | Default | Description |
+|---|---|---|---|
+| `OPENCLAW_TOKEN` | ✅ | — | Gateway bearer token (`openclaw config get gateway.token`) |
+| `OPENCLAW_SESSION_TARGET` | ✅ | — | E.164 phone or session label (e.g. `+15551234567`) |
+| `OPENCLAW_GATEWAY_URL` | — | `http://localhost:18789` | Gateway HTTP base URL |
+| `OPENCLAW_SESSION_KEY` | — | `agent:main:main` | Session key for routing |
+| `OPENCLAW_AGENT_NAME` | — | `agent` | ACP agent name advertised at `/agents` |
+| `OPENCLAW_AGENT_DESC` | — | `OpenClaw agent session exposed via ACP` | Human-readable description |
+| `ACP_PORT` | — | `8765` | Port for the ACP server |
+| `ACP_HOST` | — | `0.0.0.0` | Bind address |
 
 ---
 
 ## Quick Start
 
-### Expose an OpenClaw session as an ACP agent
+### 1. Expose an OpenClaw session as an ACP agent
+
+```bash
+export OPENCLAW_TOKEN=$(openclaw config get gateway.token)
+export OPENCLAW_SESSION_TARGET=+15551234567   # your E.164 number or session label
+export OPENCLAW_AGENT_NAME=my-agent
+
+python examples/serve_as_acp_agent.py
+# → ACP server running at http://localhost:8765
+# → GET http://localhost:8765/agents → discovers "my-agent"
+```
+
+Or in Python:
 
 ```python
+import os
 from acp_openclaw import OpenClawACPServer
 
 server = OpenClawACPServer(
-    gateway_url="http://localhost:18789",
-    gateway_token="your-token",
-    session_key="agent:main:main",   # which session to route to
-    agent_name="bluey",
-    host="0.0.0.0",
-    port=8765,
+    gateway_url=os.getenv("OPENCLAW_GATEWAY_URL", "http://localhost:18789"),
+    gateway_token=os.environ["OPENCLAW_TOKEN"],
+    session_target=os.environ["OPENCLAW_SESSION_TARGET"],
+    agent_name=os.getenv("OPENCLAW_AGENT_NAME", "agent"),
+    port=int(os.getenv("ACP_PORT", "8765")),
 )
-
-server.run()  # starts ACP-compliant server at http://localhost:8765
+server.run()
 ```
 
-### Send a message TO OpenClaw from any ACP agent
+### 2. Send a message to the session
+
+```bash
+python examples/send_message.py "What is the current status?"
+```
+
+Or in Python:
 
 ```python
+import asyncio
 from acp_openclaw import OpenClawACPClient
 
-client = OpenClawACPClient(
-    connector_url="http://localhost:8765",
-    sender_did="did:acp-trust:claude-code:abc123",  # optional trust layer
-)
+async def main():
+    client = OpenClawACPClient(connector_url="http://localhost:8765")
+    result = await client.async_run(agent="my-agent", message="What is the status?")
+    print(result.text)
 
-response = await client.run(
-    agent="bluey",
-    message="What is the current pipeline status?"
-)
-
-print(response.text)
+asyncio.run(main())
 ```
 
-### With trust envelope (using acp-agent-trust)
+### 3. Low-level connector (no HTTP server)
 
 ```python
-from acp_openclaw import OpenClawACPClient, TrustConfig
-from acp_trust import AgentIdentity
+from acp_openclaw import OpenClawACPConnector
+from acp_openclaw.models import ConnectorConfig, ACPMessage
+import os
 
-identity = AgentIdentity.create("claude-code", framework="anthropic-acp")
-
-client = OpenClawACPClient(
-    connector_url="http://localhost:8765",
-    trust=TrustConfig(identity=identity, require_verification=True),
+config = ConnectorConfig(
+    gateway_url=os.getenv("OPENCLAW_GATEWAY_URL", "http://localhost:18789"),
+    gateway_token=os.environ["OPENCLAW_TOKEN"],
+    session_target=os.environ["OPENCLAW_SESSION_TARGET"],
 )
+connector = OpenClawACPConnector(config)
+
+msg = ACPMessage.text_message("user", "Hello from ACP")
+result = connector.run_sync(msg)
+print(result.text)
 ```
 
 ---
 
-## Part of Protime Labs
+## ACP REST API
 
-| Repo | Purpose |
-|---|---|
-| `acp-agent-trust` | Cryptographic identity + trust envelopes for ACP messages |
-| `acp-openclaw-connector` | This library — ACP ↔ OpenClaw bridge |
+When running `OpenClawACPServer`, it exposes a standard ACP REST interface:
+
+| Endpoint | Method | Description |
+|---|---|---|
+| `/agents` | GET | Discover available agents |
+| `/agents/{name}/runs` | POST | Send message, get `run_id` (async) |
+| `/agents/{name}/runs/{run_id}` | GET | Poll run status + get response |
+| `/health` | GET | Gateway connectivity check |
+
+**Request body for POST /agents/{name}/runs:**
+```json
+{
+  "messages": [
+    {
+      "role": "user",
+      "parts": [
+        { "content_type": "text/plain", "content": "Your message here" }
+      ]
+    }
+  ]
+}
+```
+
+**Polling for response:**
+```python
+import httpx, time
+
+run = httpx.post(f"{base}/agents/{agent}/runs", json=body).json()
+run_id = run["run_id"]
+
+while True:
+    time.sleep(2)
+    status = httpx.get(f"{base}/agents/{agent}/runs/{run_id}").json()
+    if status["status"] == "completed":
+        print(status["output"]["parts"][0]["content"])
+        break
+    if status["status"] in ("failed", "timeout"):
+        print(f"Error: {status.get('error')}")
+        break
+```
 
 ---
 
-*Apache 2.0 — Protime Consulting Inc.*
+## Trust Envelopes (Optional)
+
+If you have `acp-agent-trust` installed, you can verify sender identity:
+
+```python
+from acp_openclaw import OpenClawACPConnector, TrustConfig
+from acp_openclaw.models import ConnectorConfig
+import os
+
+config = ConnectorConfig(
+    gateway_url=os.getenv("OPENCLAW_GATEWAY_URL", "http://localhost:18789"),
+    gateway_token=os.environ["OPENCLAW_TOKEN"],
+    session_target=os.environ["OPENCLAW_SESSION_TARGET"],
+    verify_trust=True,
+)
+trust = TrustConfig(require_verification=True)
+connector = OpenClawACPConnector(config, trust=trust)
+```
+
+Messages without a valid signature will be rejected before reaching the session.
+
+---
+
+## Claude Code Integration
+
+To connect Claude Code to an OpenClaw session without a raw API key, use the native OpenClaw ACP bridge — no API key required:
+
+```bash
+# Get your gateway token
+GATEWAY_TOKEN=$(openclaw config get gateway.token)
+
+# Option 1: openclaw acp bridge (stdio, for Claude Code --server integration)
+openclaw acp \
+  --session agent:main:main \
+  --token $GATEWAY_TOKEN \
+  --url ws://localhost:18789
+
+# Option 2: openclaw acp client (interactive test)
+openclaw acp client
+
+# Option 3: one-shot agent turn (confirmed working)
+openclaw agent \
+  --message "your message" \
+  --to <E.164-number> \
+  --timeout 60 \
+  --json
+```
+
+**Why no API key?** OpenClaw routes LLM calls through its own configured provider credentials. Claude Code authenticates to the *OpenClaw gateway* (token-based), not to Anthropic directly.
+
+**OAuth flow for Claude Code:**
+```bash
+# Uses Claude Code's built-in browser OAuth — no raw API key needed
+openclaw acp client \
+  --server "npx @anthropic-ai/claude-code" \
+  --server-args "--permission-prompt-tool"
+```
+
+---
+
+## Tests
+
+```bash
+# Using the project venv (avoids system-level pytest conflicts)
+python -m venv .venv
+.venv/bin/pip install httpx fastapi uvicorn pydantic pytest pytest-asyncio pytest-mock
+PYTHONPATH=. .venv/bin/python -m pytest tests/ -v
+```
+
+Expected: **14 tests pass**
+
+---
+
+## Project Structure
+
+```
+acp_openclaw/
+  __init__.py       — public API exports
+  models.py         — ConnectorConfig, ACPMessage, RunResult
+  connector.py      — OpenClawACPConnector (low-level transport)
+  server.py         — OpenClawACPServer (ACP REST server)
+  client.py         — OpenClawACPClient (ACP client with polling)
+  translator.py     — ACPMessageTranslator (ACP ↔ text)
+  trust.py          — TrustConfig, envelope verify/wrap helpers
+
+examples/
+  serve_as_acp_agent.py   — run OpenClaw session as ACP agent
+  send_message.py         — send a message to the ACP server
+  claude_code_to_bluey.py — Claude Code → ACP → OpenClaw pattern
+
+tests/
+  test_connector.py       — 14 unit tests (translator, models, connector)
+
+.env.example              — environment variable reference
+```
+
+---
+
+## Related
+
+- [`acp-agent-trust`](https://github.com/remedyblockchain/acp-agent-trust) — cryptographic identity and trust envelopes for ACP messages
+- [OpenClaw](https://openclaw.ai) — the AI agent platform this connector bridges
+- [IBM ACP / BeeAI](https://github.com/i-am-bee/acp) — Agent Communication Protocol spec
+
+---
+
+*Apache 2.0*

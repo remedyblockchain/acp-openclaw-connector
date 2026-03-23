@@ -3,7 +3,10 @@ ACP ↔ OpenClaw Connector
 ========================
 Bridge between IBM ACP (BeeAI) agents and OpenClaw agent sessions.
 
-Protime Labs — https://github.com/remedyblockchain/protime-labs
+Expose any OpenClaw session as an ACP-discoverable agent, or send ACP
+messages from any agent to an OpenClaw session.
+
+https://github.com/remedyblockchain/acp-openclaw-connector
 """
 
 from .connector import OpenClawACPConnector

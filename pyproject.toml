@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "ACP ↔ OpenClaw connector — bridge between IBM ACP agents and OpenClaw sessions"
 readme = "README.md"
 license = { text = "Apache-2.0" }
-authors = [{ name = "Protime Consulting Inc.", email = "info@protimeconsulting.com" }]
+authors = [{ name = "acp-openclaw-connector contributors" }]
 requires-python = ">=3.10"
 keywords = ["acp", "openclaw", "agents", "ai", "ibm", "beeai"]
 classifiers = [
@@ -46,8 +46,8 @@ all = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/remedyblockchain/protime-labs"
-Repository = "https://github.com/remedyblockchain/protime-labs"
+Homepage = "https://github.com/remedyblockchain/acp-openclaw-connector"
+Repository = "https://github.com/remedyblockchain/acp-openclaw-connector"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

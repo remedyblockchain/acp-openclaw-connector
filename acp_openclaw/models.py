@@ -12,7 +12,7 @@ class ConnectorConfig:
     gateway_url: str                          # e.g. "http://localhost:18789"
     gateway_token: str                        # OpenClaw bearer token
     session_key: str = "agent:main:main"      # which OpenClaw session to route to
-    session_target: str = "8711239054"        # E.164 or session target for openclaw agent --to
+    session_target: str = ""                  # E.164 number or session target for openclaw agent --to (required)
     agent_name: str = "bluey"                 # ACP agent name advertised
     timeout_seconds: int = 120                # max wait for OpenClaw response
     verify_trust: bool = False                # require acp-agent-trust envelope
