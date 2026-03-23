@@ -23,7 +23,8 @@ from .trust import TrustConfig, try_wrap_envelope
 logger = logging.getLogger(__name__)
 
 # Poll interval and max wait for run completion
-POLL_INTERVAL_S = 1.0
+# 0.5s gives ~half the overhead of 1s polling on a ~12-15s response
+POLL_INTERVAL_S = 0.5
 MAX_POLL_S = 120
 
 
