@@ -16,6 +16,7 @@ server = OpenClawACPServer(
     gateway_url=os.getenv("OPENCLAW_GATEWAY_URL", "http://localhost:18789"),
     gateway_token=os.getenv("OPENCLAW_TOKEN", ""),
     session_key="agent:main:main",
+    session_target=os.getenv("OPENCLAW_SESSION_TARGET", "8711239054"),
     agent_name="bluey",
     agent_description="Bluey — CEO Agent, Protime Consulting / Mazalgo. Ask about pipeline, opportunities, revenue, and Mazalgo.",
     host="0.0.0.0",

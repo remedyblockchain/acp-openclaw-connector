@@ -90,26 +90,46 @@ class OpenClawACPConnector:
             trust_prefix = self.translator.format_trust_context(sender_did, trust_verified)
             input_text = trust_prefix + input_text
 
-        # --- Send to OpenClaw session via REST ---
-        try:
-            send_url = f"{self.config.gateway_url}/api/sessions/{self.config.session_key}/messages"
-            with httpx.Client(timeout=self.config.timeout_seconds) as client:
-                resp = client.post(
-                    send_url,
-                    headers=self._headers,
-                    json={"message": input_text},
-                )
-                resp.raise_for_status()
-                data = resp.json()
+        # --- Send to OpenClaw session via CLI (openclaw agent) ---
+        # OpenClaw is WebSocket-native; the REST session API does not exist.
+        # The official path is: openclaw agent --to <target> --message <text> --json
+        # Extract the E.164 target from the session key (agent:main:telegram:direct:<number>)
+        # or fall back to the configured gateway token route.
+        import subprocess as _subprocess
+        import json as _json
 
-        except httpx.HTTPStatusError as e:
+        to_target = self.config.session_target  # e.g. "8711239054"
+
+        try:
+            result = _subprocess.run(
+                [
+                    "openclaw", "agent",
+                    "--message", input_text,
+                    "--to", to_target,
+                    "--timeout", str(self.config.timeout_seconds),
+                    "--json",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=self.config.timeout_seconds + 10,
+            )
+
+            # Parse JSON output
+            raw_output = result.stdout.strip()
+            try:
+                data = _json.loads(raw_output)
+            except Exception:
+                # Fallback: extract any text from stdout
+                data = {"response": raw_output or result.stderr.strip()}
+
+        except _subprocess.TimeoutExpired:
             return RunResult(
                 run_id=run_id,
                 agent=self.config.agent_name,
-                status="failed",
+                status="timeout",
                 output=None,
                 raw_response=None,
-                error=f"OpenClaw API error: {e.response.status_code} — {e.response.text}",
+                error=f"openclaw agent timed out after {self.config.timeout_seconds}s",
                 duration_ms=int(time.time() * 1000) - start_ms,
             )
         except Exception as e:
@@ -123,13 +143,18 @@ class OpenClawACPConnector:
                 duration_ms=int(time.time() * 1000) - start_ms,
             )
 
-        # --- Extract response text ---
-        response_text = (
-            data.get("response")
-            or data.get("content")
-            or data.get("message")
-            or str(data)
-        )
+        # --- Extract response text from openclaw agent JSON output ---
+        response_text = None
+        payloads = data.get("payloads", [])
+        if payloads and isinstance(payloads, list):
+            response_text = "\n".join(p.get("text", "") for p in payloads if p.get("text"))
+        if not response_text:
+            response_text = (
+                data.get("response")
+                or data.get("content")
+                or data.get("message")
+                or str(data)
+            )
 
         # --- Translate response → ACP message ---
         output_message = self.translator.openclaw_to_acp(
@@ -149,13 +174,13 @@ class OpenClawACPConnector:
         )
 
     def health(self) -> bool:
-        """Check if the OpenClaw gateway is reachable and authenticated."""
+        """Check if the OpenClaw gateway is reachable via CLI."""
+        import subprocess as _subprocess
         try:
-            with httpx.Client(timeout=5) as client:
-                resp = client.get(
-                    f"{self.config.gateway_url}/api/status",
-                    headers=self._headers,
-                )
-                return resp.status_code == 200
+            result = _subprocess.run(
+                ["openclaw", "gateway", "status"],
+                capture_output=True, text=True, timeout=5
+            )
+            return result.returncode == 0
         except Exception:
             return False

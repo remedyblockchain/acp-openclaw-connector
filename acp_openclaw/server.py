@@ -17,6 +17,7 @@ import logging
 import uuid
 from typing import Optional
 
+import os
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 import uvicorn
@@ -43,6 +44,7 @@ class OpenClawACPServer:
         gateway_url: str,
         gateway_token: str,
         session_key: str = "agent:main:main",
+        session_target: str = "8711239054",
         agent_name: str = "bluey",
         agent_description: str = "Bluey — AI CEO Agent for Protime Consulting / Mazalgo",
         host: str = "0.0.0.0",
@@ -54,6 +56,7 @@ class OpenClawACPServer:
             gateway_url=gateway_url,
             gateway_token=gateway_token,
             session_key=session_key,
+            session_target=session_target,
             agent_name=agent_name,
             timeout_seconds=timeout_seconds,
         )
